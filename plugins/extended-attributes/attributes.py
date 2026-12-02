@@ -281,10 +281,10 @@ def resolve_preferred_tag_ids(hook: HookContext | None) -> list[str] | None:
     if not hook or "tag_ids" not in hook.input_fields:
         return None
 
-    tag_ids = (hook.input or {})["tag_ids"]
+    tag_ids = (hook.input or {}).get("tag_ids")
     # A bulk update's tag_ids looks like {"ids": [...], "mode": "SET" | "ADD" | "REMOVE"}.
     if bulk := as_object(tag_ids):
-        tag_ids = bulk["ids"] if bulk["mode"] != "REMOVE" else None
+        tag_ids = bulk.get("ids") if bulk.get("mode") != "REMOVE" else None
     return [str(tag_id) for tag_id in as_list(tag_ids)] or None
 
 
