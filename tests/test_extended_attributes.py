@@ -48,9 +48,10 @@ def test_resolve_preferred_tag_ids_missing_key_in_input_returns_none() -> None:
 
 
 def test_resolve_preferred_tag_ids_single_and_bulk() -> None:
-    assert attributes.resolve_preferred_tag_ids(
-        make_hook(["tag_ids"], {"tag_ids": [1, "2"]})
-    ) == ["1", "2"]
+    assert attributes.resolve_preferred_tag_ids(make_hook(["tag_ids"], {"tag_ids": [1, "2"]})) == [
+        "1",
+        "2",
+    ]
     assert attributes.resolve_preferred_tag_ids(
         make_hook(["tag_ids"], {"tag_ids": {"ids": ["3"], "mode": "ADD"}})
     ) == ["3"]
