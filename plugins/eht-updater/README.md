@@ -6,8 +6,9 @@ Stash external plugin for galleries whose folder name is `gid_token`.
 
 - Fetches metadata from E-Hentai using the folder name.
 - Updates gallery title, date, rating, URL and `organized`.
-- Reuses existing `Audience` and `Language` tags when present.
-- Auto-creates missing `Audience`, `Gay`, `Straight`, language parent tags, and `<Language> Subtitle` tags when needed.
+- Reuses existing `Audience`, `Language`, `Artist`, and `Group` tags when present.
+- Auto-creates missing `Audience`, `Gay`, `Straight`, `Artist`, `No Artist`, `Group`, `No Group`, language parent tags, `<Language> Subtitle` tags, and artist/group child tags when needed.
+- Formats artist and group child tag names in Title Case while preserving the raw E-Hentai tag (such as `artist:example artist` or `group:example group`) as an alias for deduplication.
 
 ## Tasks and hooks
 
@@ -46,6 +47,18 @@ flowchart TD
     Language --> Japanese
     Japanese --> JapaneseSubtitle
     Japanese --> JapaneseDialogue
+
+    Artist["Artist (画师)"]
+    NoArtist["No Artist (无画师)"]
+    ArtistSample["Example Artist (alias: artist:example artist)"]
+    Group["Group (社团)"]
+    NoGroup["No Group (无社团)"]
+    GroupSample["Example Group (alias: group:example group)"]
+
+    Artist --> NoArtist
+    Artist --> ArtistSample
+    Group --> NoGroup
+    Group --> GroupSample
 ```
 
 - `Audience` is a root tag.
@@ -55,6 +68,7 @@ flowchart TD
 - Each language tag such as `English` or `Japanese` is a direct child of `Language`.
 - Each subtitle tag such as `English Subtitle` is a child of its language tag.
 - Additional child tags under each language are allowed, for example `English Dialogue` or `Japanese Dialogue`.
+- `Artist` and `Group` are root tags (or aliases on existing extended-attribute tags such as `画师` and `社团`), with `No Artist` (`无画师`) and `No Group` (`无社团`) as fallback child tags when E-Hentai has no `artist:` or `group:` tag; specific child tags are formatted in Title Case with the raw `artist:...` / `group:...` tag stored as an alias.
 
 ## Requirements
 
@@ -66,4 +80,4 @@ flowchart TD
 
 - The plugin no longer hardcodes your library path.
 - The plugin no longer depends on fixed tag IDs from one specific Stash database.
-- If your tag tree uses different names than `Audience`, `Gay`, `Straight`, or `Language`, adjust the constants at the top of `sync_logic.py`.
+- If your tag tree uses different names than `Audience`, `Gay`, `Straight`, `Language`, `Artist`, or `Group`, adjust the constants at the top of `sync_logic.py`.

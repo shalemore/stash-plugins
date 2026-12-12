@@ -92,9 +92,15 @@ def search_tags(client: StashClient, query: str) -> list[TagTree]:
     return data["findTags"]["tags"]
 
 
-def create_tag(client: StashClient, name: str, parent_ids: list[str]) -> TagTree:
+def create_tag(
+    client: StashClient,
+    name: str,
+    parent_ids: list[str],
+    aliases: list[str] | None = None,
+) -> TagTree:
+    tag_aliases = [name] if aliases is None else aliases
     data = client.execute(
-        TAG_CREATE, {"input": {"name": name, "aliases": [name], "parent_ids": parent_ids}}
+        TAG_CREATE, {"input": {"name": name, "aliases": tag_aliases, "parent_ids": parent_ids}}
     )
     if not (created := data["tagCreate"]):
         raise RuntimeError(f"Failed to create tag: {name}")

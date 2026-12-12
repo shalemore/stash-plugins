@@ -1,6 +1,6 @@
 name: E-Hentai Gallery Updater
 description: Populate gallery metadata from E-Hentai folder names and auto-create required tags
-version: 0.3.0
+version: 0.4.1
 
 url: https://github.com/shalemore/stash-plugins
 

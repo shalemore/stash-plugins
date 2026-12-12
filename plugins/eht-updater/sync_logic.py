@@ -27,8 +27,36 @@ AUDIENCE_ROOT_TAG_NAME = "Audience"
 AUDIENCE_TAG_NAME_GAY = "Gay"
 AUDIENCE_TAG_NAME_STRAIGHT = "Straight"
 LANGUAGE_ROOT_TAG_NAME = "Language"
+ARTIST_ROOT_TAG_NAME = "Artist"
+ARTIST_EMPTY_TAG_NAME = "No Artist"
+GROUP_ROOT_TAG_NAME = "Group"
+GROUP_EMPTY_TAG_NAME = "No Group"
 
 GALLERY_DIR_RE = re.compile(r"^(?P<gid>\d+)_(?P<token>[a-f0-9]+)$")
+
+
+@dataclass(frozen=True)
+class PrefixedTagSpec:
+    prefix: str
+    root_name: str
+    label: str
+    empty_tag_name: str
+
+
+PREFIXED_TAG_SPECS: tuple[PrefixedTagSpec, ...] = (
+    PrefixedTagSpec(
+        prefix="artist",
+        root_name=ARTIST_ROOT_TAG_NAME,
+        label="Artist",
+        empty_tag_name=ARTIST_EMPTY_TAG_NAME,
+    ),
+    PrefixedTagSpec(
+        prefix="group",
+        root_name=GROUP_ROOT_TAG_NAME,
+        label="Group",
+        empty_tag_name=GROUP_EMPTY_TAG_NAME,
+    ),
+)
 
 
 def normalize_tag_text(text: str) -> str:
@@ -81,13 +109,17 @@ class Language:
 
 @dataclass
 class Taxonomy:
-    """The Audience and Language tag trees, which grow as galleries need new tags."""
+    """The Audience, Language, Artist and Group tag trees, growing as galleries need new tags."""
 
     client: StashClient
     dry_run: bool
     audience_root: Tag
     language_root: Tag
     languages: list[Language]
+    prefixed_roots: dict[str, Tag]
+    prefixed_empty_tags: dict[str, Tag] = field(default_factory=dict)
+    _global_tag_cache: dict[str, Tag] = field(default_factory=dict)
+    _missed_tag_queries: set[str] = field(default_factory=set)
 
     @classmethod
     def load(cls, client: StashClient, dry_run: bool) -> "Taxonomy":
@@ -96,7 +128,23 @@ class Taxonomy:
             _ = ensure_child_tag(client, audience_root, name, dry_run)
         language_root = ensure_root_tag(client, LANGUAGE_ROOT_TAG_NAME, dry_run)
         languages = [Language.from_tag(child) for child in language_root.children]
-        return cls(client, dry_run, audience_root, language_root, languages)
+        prefixed_roots: dict[str, Tag] = {}
+        prefixed_empty_tags: dict[str, Tag] = {}
+        for spec in PREFIXED_TAG_SPECS:
+            root = ensure_root_tag(client, spec.root_name, dry_run)
+            prefixed_roots[spec.prefix] = root
+            prefixed_empty_tags[spec.prefix] = ensure_child_tag(
+                client, root, spec.empty_tag_name, dry_run
+            )
+        return cls(
+            client,
+            dry_run,
+            audience_root,
+            language_root,
+            languages,
+            prefixed_roots,
+            prefixed_empty_tags,
+        )
 
     def ensure_child_tag(self, parent: Tag, child_name: str) -> Tag:
         return ensure_child_tag(self.client, parent, child_name, self.dry_run)
@@ -142,6 +190,51 @@ class Taxonomy:
         language.descendants.append(language.subtitle)
         return created["id"]
 
+    def resolve_prefixed_tag_ids(
+        self, spec: PrefixedTagSpec, tags: list[str], logs: list[str]
+    ) -> list[str]:
+        """Resolve or create child tags under `spec.root_name` for `prefix:value` tags."""
+        parent = self.prefixed_roots[spec.prefix]
+        parsed = parse_prefixed_tags(tags, spec.prefix)
+        if not parsed:
+            empty_tag = self.prefixed_empty_tags[spec.prefix]
+            logs.append(
+                f"No {spec.label.lower()} tag present; "
+                f"resolved to {empty_tag.name} (id={empty_tag.id})"
+            )
+            return [empty_tag.id]
+
+        tag_ids: list[str] = []
+        for raw_tag, display_name in parsed:
+            existing = find_matching_child(parent, raw_tag, display_name)
+            if existing is None:
+                existing = self._global_tag_cache.get(raw_tag)
+            if existing is None and raw_tag not in self._missed_tag_queries:
+                existing = search_matching_tag(self.client, raw_tag, display_name)
+                if existing is not None:
+                    self._global_tag_cache[raw_tag] = existing
+                else:
+                    self._missed_tag_queries.add(raw_tag)
+
+            if existing is not None:
+                logs.append(
+                    f"Matched existing {spec.label} tag: {existing.name} (id={existing.id})"
+                )
+                tag_ids.append(existing.id)
+                continue
+
+            if self.dry_run:
+                logs.append(f"Would create {spec.label} tag: {display_name} (alias={raw_tag})")
+                continue
+
+            created = create_tag(self.client, display_name, [parent.id], aliases=[raw_tag])
+            tag = Tag(created["id"], created["name"], created["aliases"])
+            parent.children.append(tag)
+            self._missed_tag_queries.discard(raw_tag)
+            logs.append(f"Created {spec.label} tag: {tag.name} (id={tag.id}, alias={raw_tag})")
+            tag_ids.append(tag.id)
+        return tag_ids
+
 
 def ensure_root_tag(client: StashClient, name: str, dry_run: bool) -> Tag:
     tags = (Tag.from_tree(tag) for tag in search_tags(client, name))
@@ -171,6 +264,45 @@ def extract_language_name(tags: list[str]) -> str | None:
     if not language_tag:
         return None
     return normalize_tag_text(language_tag.split(":", 1)[1]) or None
+
+
+def parse_prefixed_tags(tags: list[str], prefix: str) -> list[tuple[str, str]]:
+    """Return deduplicated `(raw_tag, display_name)` pairs for `prefix:value` tags."""
+    needle = f"{prefix}:"
+    seen_raw: set[str] = set()
+    seen_display: set[str] = set()
+    result: list[tuple[str, str]] = []
+    for tag in tags:
+        normalized = normalize_tag_text(tag)
+        if not normalized.startswith(needle) or normalized in seen_raw:
+            continue
+        display_name = to_title_case(normalized.split(":", 1)[1].strip())
+        if not display_name:
+            continue
+        display_key = normalize_tag_text(display_name)
+        if display_key in seen_display:
+            continue
+        seen_raw.add(normalized)
+        seen_display.add(display_key)
+        result.append((normalized, display_name))
+    return result
+
+
+def find_matching_child(parent: Tag, *candidates: str) -> Tag | None:
+    return next(
+        (child for child in parent.children if any(child.matches(c) for c in candidates)),
+        None,
+    )
+
+
+def search_matching_tag(client: StashClient, *candidates: str) -> Tag | None:
+    """Search Stash globally by tag name or alias to avoid duplicate tag creation."""
+    for query in candidates:
+        for raw in search_tags(client, query):
+            tag = Tag.from_tree(raw)
+            if any(tag.matches(c) for c in candidates):
+                return tag
+    return None
 
 
 def parse_gallery_dir(path: str | None) -> tuple[int, str] | None:
@@ -205,11 +337,15 @@ def sync_gallery_metadata(taxonomy: Taxonomy, target: Target) -> dict[str, objec
     meta, logs = fetch_ehentai(gid, token)
     language_tag_ids, language_leaf_tag_ids = taxonomy.language_tag_ids()
     audience_tag_ids = {child.id for child in taxonomy.audience_root.children}
-    # Audience and language tags are replaced; the tags below a language, like subtitles, stay.
+    prefixed_tag_ids = {
+        child.id for root in taxonomy.prefixed_roots.values() for child in root.children
+    }
+    # Audience, language, artist and group tags are replaced; language leaf tags stay.
     next_tag_ids = {
         tag["id"]
         for tag in gallery["tags"]
         if tag["id"] not in audience_tag_ids
+        and tag["id"] not in prefixed_tag_ids
         and (tag["id"] not in language_tag_ids or tag["id"] in language_leaf_tag_ids)
     }
 
@@ -219,6 +355,9 @@ def sync_gallery_metadata(taxonomy: Taxonomy, target: Target) -> dict[str, objec
         logs.append(f"Language subtitle tag resolved to id={language_tag_id}")
     elif not any(tag.startswith("language:") for tag in meta.tags):
         logs.append("No language tag matched; the gallery will still be marked organized")
+
+    for spec in PREFIXED_TAG_SPECS:
+        next_tag_ids.update(taxonomy.resolve_prefixed_tag_ids(spec, meta.tags, logs))
 
     payload: dict[str, object] = {
         "title": meta.title,

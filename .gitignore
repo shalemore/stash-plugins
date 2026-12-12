@@ -11,3 +11,7 @@ __pycache__/
 
 # Built plugin index
 _site/
+
+# Local environment variables
+.env
+.env.*
